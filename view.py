@@ -1,4 +1,3 @@
-
 import pygame
 from assets import Assets
 
@@ -8,6 +7,7 @@ class View:
 
     WHITE = (255, 255, 255)
     RED = (255, 80, 80)
+    BONUS_COLOR = (255, 220, 150)
     BACKGROUND_COLOR = (25, 25, 40)
 
     def __init__(self, screen, width, height):
@@ -129,6 +129,26 @@ class View:
             self.WHITE
         )
         self.screen.blit(text, (10, 105))
+
+    def draw_shooting_mode(self, mode_name):
+        text = self.font.render(
+            f"Tir : {mode_name}  (M)", True, self.WHITE
+        )
+        self.screen.blit(text, (10, 140))
+
+    def draw_active_bonuses(self, bonuses):
+        """Affiche les bonus temporaires : (nom, secondes restantes)."""
+
+        y = 175
+
+        for name, seconds in bonuses:
+            text = self.font.render(
+                f"Bonus : {name} ({seconds}s)",
+                True,
+                self.BONUS_COLOR
+            )
+            self.screen.blit(text, (10, y))
+            y += 30
 
     def draw_level_transition(self, message):
         overlay = pygame.Surface(

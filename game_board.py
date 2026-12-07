@@ -6,6 +6,7 @@ from array import array
 from model import GameModel
 from view import View
 from health_bar import HealthBar
+from sound_observer import SoundObserver
 
 
 class GameBoard:
@@ -48,6 +49,12 @@ class GameBoard:
         self.player_shot_sound.set_volume(0.35)
 
         self.model = GameModel(self.width, self.height)
+
+        # Observer : le son réagit au tir annoncé par le modèle
+        self.model.events.subscribe(
+            SoundObserver(self.player_shot_sound)
+        )
+
         self.view = View(self.screen, self.width, self.height)
         self.health_bar = HealthBar()
 
@@ -114,6 +121,9 @@ class GameBoard:
                 elif self.started and event.key == pygame.K_TAB:
                     self.next_weapon()
 
+                elif self.started and event.key == pygame.K_m:
+                    self.model.next_shooting_strategy()
+
                 elif self.started and event.key == pygame.K_SPACE:
                     self.fire()
 
@@ -157,6 +167,10 @@ class GameBoard:
             m.level_time_left
         )
 
+        self.view.draw_shooting_mode(m.shooting_strategy.name)
+
+        self.view.draw_active_bonuses(m.active_bonus_info)
+
         if m.is_transitioning:
             self.view.draw_level_transition(m.level_message)
 
@@ -179,17 +193,9 @@ class GameBoard:
                 self.view.draw_start_screen()
 
             else:
-                # Détecter les tirs du joueur
-                old_bullets = len(self.model.bullets)
-
                 self.model.update(
                     pygame.key.get_pressed()
                 )
-
-                new_bullets = len(self.model.bullets) > old_bullets
-
-                if new_bullets:
-                    self.player_shot_sound.play()
 
                 # Son Game Over
                 if (

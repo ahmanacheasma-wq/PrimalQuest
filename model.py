@@ -1,12 +1,17 @@
-
 import pygame
-import math
 
 from game_observer import GameObserver
 from observer import EventManager
 from player import Player
 from abilities import Shooter
-from bullet import Bullet
+from shooting_strategies import SingleShot, SpreadShot, RapidShot
+from player_effects import (
+    ActiveBonus,
+    BasePlayerEffect,
+    PowerBoostDecorator,
+    SpeedBoostDecorator,
+    build_effect
+)
 
 from world_factory import (
     CaveWorldFactory,
@@ -23,6 +28,13 @@ class GameModel:
 
     LEVEL_DURATION = 30_000
     TRANSITION_DURATION = 2500
+    BONUS_DURATION = 60_000
+
+    # Bonus donné à l'entrée de chaque niveau (patron Decorator)
+    BONUS_BY_LEVEL = {
+        2: ("Force", PowerBoostDecorator),
+        3: ("Vitesse", SpeedBoostDecorator),
+    }
 
     def __init__(self, width, height):
         self.width = width
@@ -40,6 +52,8 @@ class GameModel:
         self.player = Player()
         self.player.reset_state()
 
+        self.base_player_speed = self.player.speed
+
         self.level = 1
         self.difficulty_tier = 1
         self.level_started_at = pygame.time.get_ticks()
@@ -47,12 +61,20 @@ class GameModel:
         self.transition_until = None
         self.level_message = ""
 
+        # Decorator : bonus temporaires actifs
+        self.active_bonuses = []
+        self.player_effect = BasePlayerEffect()
+
         # Abstract Factory : monde initial
         self.world_factory = CaveWorldFactory()
         self.background_path = self.world_factory.create_background()
 
         self.weapons = self.world_factory.create_weapons()
         self.weapon_index = 0
+
+        # Strategy : les méthodes de tir disponibles
+        self.shooting_strategies = [SingleShot(), SpreadShot(), RapidShot()]
+        self.strategy_index = 0
 
         self.monsters = self._create_world_monsters(1)
 
@@ -69,6 +91,10 @@ class GameModel:
     @property
     def weapon(self):
         return self.weapons[self.weapon_index]
+
+    @property
+    def shooting_strategy(self):
+        return self.shooting_strategies[self.strategy_index]
 
     @property
     def game_over(self):
@@ -91,14 +117,32 @@ class GameModel:
 
         return (remaining + 999) // 1000
 
+    @property
+    def active_bonus_info(self):
+        """Liste des bonus actifs : (nom, secondes restantes)."""
+
+        now = pygame.time.get_ticks()
+
+        return [
+            (bonus.name, bonus.seconds_left(now))
+            for bonus in self.active_bonuses
+            if not bonus.is_expired(now)
+        ]
+
     def next_weapon(self):
         if not self.game_over and not self.is_transitioning:
             self.weapon_index = (
                 self.weapon_index + 1
             ) % len(self.weapons)
 
+    def next_shooting_strategy(self):
+        if not self.game_over and not self.is_transitioning:
+            self.strategy_index = (
+                self.strategy_index + 1
+            ) % len(self.shooting_strategies)
+
     def fire(self):
-        """Le joueur tire vers le monstre le plus proche."""
+        """Le tir est délégué à la stratégie choisie (patron Strategy)."""
 
         if self.game_over or self.is_transitioning:
             return
@@ -117,49 +161,23 @@ class GameModel:
         dx = monster.rect.centerx - self.player.rect.centerx
         dy = monster.rect.centery - self.player.rect.centery
 
-        if not math.isfinite(dx) or not math.isfinite(dy):
-            print("Tir annulé : coordonnées invalides.")
+        strategy = self.shooting_strategy
+        bullets = strategy.create_bullets(self.player, dx, dy, self.weapon)
+
+        if not bullets:
             return
 
-        length = math.hypot(dx, dy)
+        # Decorator : le bonus de puissance change les dégâts des balles
+        damage_factor = self.player_effect.damage_multiplier()
 
-        if not math.isfinite(length) or length == 0:
-            return
+        for bullet in bullets:
+            bullet.damage = max(1, round(bullet.damage * damage_factor))
 
-        ux = dx / length
-        uy = dy / length
+        self.bullets.extend(bullets)
+        self.fire_cooldown = strategy.cooldown
 
-        half_width = self.player.rect.width / 2
-        half_height = self.player.rect.height / 2
-
-        distance_x = (
-            half_width / abs(ux) if ux != 0 else float("inf")
-        )
-
-        distance_y = (
-            half_height / abs(uy) if uy != 0 else float("inf")
-        )
-
-        distance = min(distance_x, distance_y) + 8
-
-        start_x = self.player.rect.centerx + ux * distance
-        start_y = self.player.rect.centery + uy * distance
-
-        if not math.isfinite(start_x) or not math.isfinite(start_y):
-            print("Tir annulé : position de balle invalide.")
-            return
-
-        self.bullets.append(
-            Bullet(
-                start_x,
-                start_y,
-                kind=self.weapon,
-                direction=uy,
-                dx=ux
-            )
-        )
-
-        self.fire_cooldown = 12
+        # Observer : on annonce le tir, sans savoir qui va réagir
+        self.events.notify("shot_fired", len(bullets))
 
     def restart(self):
         if self.game_over:
@@ -170,6 +188,8 @@ class GameModel:
             return
 
         now = pygame.time.get_ticks()
+
+        self._update_effects(now)
 
         if self.transition_until is not None:
             if now < self.transition_until:
@@ -195,6 +215,40 @@ class GameModel:
         self._update_monsters()
         self._update_player_bullets()
         self._update_enemy_bullets()
+
+    def _update_effects(self, now):
+        """Retire les bonus expirés et reconstruit l'effet du joueur."""
+
+        self.active_bonuses = [
+            bonus for bonus in self.active_bonuses
+            if not bonus.is_expired(now)
+        ]
+
+        self.player_effect = build_effect(self.active_bonuses)
+
+        # Decorator : la vitesse dépend des bonus actifs
+        self.player.speed = max(
+            1,
+            round(
+                self.base_player_speed
+                * self.player_effect.speed_multiplier()
+            )
+        )
+
+    def _grant_timed_bonus(self):
+        """Ajoute le bonus temporaire prévu pour le niveau actuel."""
+
+        if self.level not in self.BONUS_BY_LEVEL:
+            return
+
+        name, decorator_class = self.BONUS_BY_LEVEL[self.level]
+        expires_at = pygame.time.get_ticks() + self.BONUS_DURATION
+
+        self.active_bonuses.append(
+            ActiveBonus(name, decorator_class, expires_at)
+        )
+
+        self.events.notify("bonus_started", name)
 
     def _update_monsters(self):
         for monster in self.monsters:
@@ -300,6 +354,9 @@ class GameModel:
 
         self.score += score_bonus
         self.events.notify("score_changed", self.score)
+
+        # Decorator : bonus temporaire du niveau
+        self._grant_timed_bonus()
 
         print(
             f"Récompense obtenue : {reward['name']} "
